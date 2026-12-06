@@ -7,7 +7,7 @@ import gc
 import os
 
 # === OTA UPDATE ===
-OTA_VERSION = "4.8.3"
+OTA_VERSION = "4.9.0"
 
 # === PINS ===
 FRONT_BTN = machine.Pin(2, machine.Pin.IN, machine.Pin.PULL_UP)
@@ -562,6 +562,8 @@ def check_dns(ip_str):
         pass
 
 # === STATE ===
+HA_MSG_DEFAULT = "{NAME}, der Geschirrspüler wurde aktiviert und du bist als Nächstes dran! 🍽"
+
 state = {
     "names": ["DAVID", "AMELIE", "JAMIE", "BABSI"],
     "avatars": ["\U0001f534", "\U0001f7e2", "\U0001f535", "\U0001f7e1"],
@@ -587,7 +589,8 @@ state = {
         {"10": "Länger wach bleiben ⏰", "20": "Lieblingsessen 🍕", "50": "Neues Spielzeug 🎮", "100": "Freizeitpark! 🎡"},
         {"10": "Extra Süßigkeiten 🍭", "20": "Mama-Papa Zeit 👨‍👩‍👧‍👦", "50": "Kleiner Wunsch 💫", "100": "Großer Wunsch! ⭐"}
     ],
-    "game": {"jumpInScore": 1, "endDate": "", "vacation": [False, False, False, False], "ended": False}
+    "game": {"jumpInScore": 1, "endDate": "", "vacation": [False, False, False, False], "ended": False},
+    "ha": {"enabled": False, "url": "", "msg": HA_MSG_DEFAULT, "chat": {}}
 }
 
 wifi_config = None
@@ -698,6 +701,18 @@ def load_state():
                 g["endDate"] = ""
             if "ended" not in g:
                 g["ended"] = False
+            # Home Assistant settings
+            if "ha" not in state:
+                state["ha"] = {}
+            ha = state["ha"]
+            if "enabled" not in ha:
+                ha["enabled"] = False
+            if "url" not in ha:
+                ha["url"] = ""
+            if "msg" not in ha:
+                ha["msg"] = HA_MSG_DEFAULT
+            if not isinstance(ha.get("chat"), dict):
+                ha["chat"] = {}
             print("State: " + fn)
             return
         except:
@@ -739,6 +754,80 @@ def factory_reset():
             print("Removed: " + fn)
         except:
             pass
+
+# === HOME ASSISTANT ===
+def nice_name(name):
+    """DAVID -> David"""
+    return name[:1].upper() + name[1:].lower() if name else name
+
+def ha_post(url, payload):
+    """POST JSON to a plain http:// URL. Returns HTTP status (int) or error text."""
+    if not url.startswith("http://"):
+        return "URL muss mit http:// beginnen"
+    rest = url[7:]
+    sl = rest.find("/")
+    hostport = rest[:sl] if sl >= 0 else rest
+    path = rest[sl:] if sl >= 0 else "/"
+    host = hostport
+    port = 80
+    if ":" in hostport:
+        host, p = hostport.rsplit(":", 1)
+        try:
+            port = int(p)
+        except:
+            return "Ungueltiger Port"
+    body = json.dumps(payload).encode("utf-8")
+    s = None
+    try:
+        wdt_feed()
+        addr = socket.getaddrinfo(host, port)[0][-1]
+        s = socket.socket()
+        s.settimeout(3)
+        s.connect(addr)
+        s.send(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: " + hostport.encode() +
+               b"\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() +
+               b"\r\nConnection: close\r\n\r\n")
+        s.send(body)
+        resp = s.recv(64)
+        parts = resp.split(b" ")
+        return int(parts[1]) if len(parts) > 1 else "Keine Antwort"
+    except Exception as e:
+        return "Fehler: " + str(e)
+    finally:
+        if s:
+            try:
+                s.close()
+            except:
+                pass
+        wdt_feed()
+        gc.collect()
+
+def ha_notify(event, force=False):
+    """Tell Home Assistant who is next. Returns result of ha_post or None if disabled."""
+    ha = state.get("ha", {})
+    if not ha.get("url") or (not ha.get("enabled") and not force):
+        return None
+    if ap_mode:
+        return "Kein WLAN"
+    idx = state["turn"]
+    if idx >= len(state["names"]):
+        return "Kein Spieler"
+    name = state["names"][idx]
+    msg = ha.get("msg") or HA_MSG_DEFAULT
+    msg = msg.replace("{NAME}", nice_name(name))
+    d = days_remaining()
+    msg = msg.replace("{TAGE}", str(d) if d > 0 else "")
+    payload = {
+        "event": event,
+        "player": idx,
+        "name": nice_name(name),
+        "chat_id": ha.get("chat", {}).get(name, ""),
+        "message": msg,
+        "score": state["scores"][idx]
+    }
+    r = ha_post(ha["url"], payload)
+    print("HA notify:", event, name, "->", r)
+    return r
 
 # === GAME LOGIC ===
 def next_active_turn(from_idx):
@@ -928,6 +1017,8 @@ def do_start():
     save_state()
     sound_start()
     show_current_state()
+    if not state["game"].get("ended", False):
+        ha_notify("start")
 
 def do_skip():
     """Skip current player"""
@@ -1432,6 +1523,33 @@ def handle_api(method, path, body):
         show_current_state()
         return '{"ok":true}'
 
+    # === HOME ASSISTANT API ===
+    if method == "PUT" and path == "/api/ha":
+        data = json.loads(body)
+        ha = state["ha"]
+        if "enabled" in data:
+            ha["enabled"] = bool(data["enabled"])
+        if "url" in data:
+            ha["url"] = str(data["url"]).strip()[:200]
+        if "msg" in data:
+            ha["msg"] = str(data["msg"])[:200] or HA_MSG_DEFAULT
+        if "chat" in data and isinstance(data["chat"], dict):
+            ha["chat"] = {}
+            for k in data["chat"]:
+                v = str(data["chat"][k]).strip()[:20]
+                if v and k in state["names"]:
+                    ha["chat"][k] = v
+        save_state()
+        return '{"ok":true}'
+
+    if method == "POST" and path == "/api/ha/test":
+        r = ha_notify("test", force=True)
+        if r is None:
+            return '{"ok":false,"error":"Keine Webhook-URL eingetragen"}'
+        if isinstance(r, int):
+            return '{"ok":' + ("true" if 200 <= r < 300 else "false") + ',"status":' + str(r) + '}'
+        return '{"ok":false,"error":' + json.dumps(r) + '}'
+
     # === FINGERPRINT API ===
     if method == "POST" and path == "/api/fp/enroll":
         data = json.loads(body)
@@ -1489,7 +1607,7 @@ def handle_api(method, path, body):
     if method == "POST" and path == "/api/restore":
         try:
             data = json.loads(body)
-            for k in ["names", "avatars", "scores", "streaks", "fp", "rewards", "turn", "running", "texts", "display"]:
+            for k in ["names", "avatars", "scores", "streaks", "fp", "rewards", "turn", "running", "texts", "display", "ha"]:
                 if k in data:
                     state[k] = data[k]
             save_state()

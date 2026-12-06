@@ -122,10 +122,10 @@ e.innerHTML=h;
 }
 
 function rC(){
-ed=false;apI=-1;var ts=[["game","🎮 Spiel"],["players","👤 Spieler"],["rewards","🎁 Belohnung"],["finger","👆 Finger"],["texts","💬 Texte"],["display","📺 Display"],["sound","🔊 Sound"],["network","🌐 Netzwerk"],["update","🔄 Update"],["system","🔧 System"]],h='<div class="tb">',i;
+ed=false;apI=-1;var ts=[["game","🎮 Spiel"],["players","👤 Spieler"],["rewards","🎁 Belohnung"],["finger","👆 Finger"],["texts","💬 Texte"],["display","📺 Display"],["sound","🔊 Sound"],["ha","📲 Telegram"],["network","🌐 Netzwerk"],["update","🔄 Update"],["system","🔧 System"]],h='<div class="tb">',i;
 for(i=0;i<ts.length;i++)h+='<span class="ta'+(CF===ts[i][0]?' on':'')+'" onclick="CF=\''+ts[i][0]+'\';rC()">'+ts[i][1]+'</span>';
 h+='</div><div id="cc"></div>';document.getElementById("Vc").innerHTML=h;
-var fn={game:cG,players:cP,rewards:cRe,finger:cF,texts:cT,display:cD,sound:cSo,network:cN,update:cU,system:cS};fn[CF](document.getElementById("cc"));
+var fn={game:cG,players:cP,rewards:cRe,finger:cF,texts:cT,display:cD,sound:cSo,ha:cHA,network:cN,update:cU,system:cS};fn[CF](document.getElementById("cc"));
 }
 
 function cG(e){
@@ -271,6 +271,33 @@ h+='<div style="margin-top:10px"><button class="bt Bb bf" onclick="api(\'sound/t
 h+='<div class="ch">💡 PAM8403 Verstärker mit MOSFET-Steuerung auf GPIO 14/25</div></div></div>';e.innerHTML=h;
 }
 function tgS(k){S.sound[k]=!S.sound[k];api("sound","PUT",S.sound);rC();}
+
+function haS(){var h=S.ha||{};if(!h.chat)h.chat={};S.ha=h;return h;}
+function esc(v){return String(v==null?"":v).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;");}
+function cHA(e){
+var ha=haS(),n=NN(),i,lb='font-size:9px;color:var(--t2);margin-bottom:2px';
+var h='<div class="C"><div class="ct"><span>Telegram über Home Assistant</span><div id="haB"><button class="bt bs Bb" onclick="eHA()">✏️</button></div></div><div class="cb">';
+h+='<div class="cr" style="justify-content:space-between"><div style="font-size:10px;color:var(--t2)">📲 Nachricht bei „Einräumen fertig“</div><span class="sw'+(ha.enabled?' on':'')+'" onclick="tgHA()"></span></div>';
+h+='<div id="haL"><div style="margin:8px 0 6px"><div style="'+lb+'">🔗 Webhook-URL</div><div class="ro" style="word-break:break-all">'+(esc(ha.url)||"—")+'</div></div>';
+h+='<div style="margin-bottom:6px"><div style="'+lb+'">💬 Nachricht</div><div class="ro">'+esc(ha.msg)+'</div></div>';
+h+='<div style="font-size:9px;font-weight:700;color:var(--t3);letter-spacing:1px;text-transform:uppercase;margin:10px 0 6px">Telegram Chat-IDs</div>';
+for(i=0;i<n;i++)h+='<div class="cr" style="padding:3px 0"><span style="font-size:14px">'+S.avatars[i]+'</span><span style="font-size:11px;font-weight:700;color:'+pc(i)+';flex:1">'+S.names[i]+'</span><span class="ro" style="font-size:10px">'+(esc(ha.chat[S.names[i]])||"—")+'</span></div>';
+h+='</div><div style="margin-top:10px"><button class="bt Bb bf" onclick="tsHA()">📨 Testnachricht senden</button></div>';
+h+='<div class="ch">💡 Geht an den Spieler, der gerade dran ist. {NAME}=Spieler, {TAGE}=Resttage. Ohne Chat-ID entscheidet die HA-Automation, wohin die Nachricht geht.</div></div></div>';
+e.innerHTML=h;}
+function eHA(){ed=true;var ha=haS(),n=NN(),i,lb='font-size:9px;color:var(--t2);margin-bottom:2px';
+var h='<div style="margin:8px 0 6px"><div style="'+lb+'">🔗 Webhook-URL</div><input class="in" id="haU" placeholder="http://192.168.1.10:8123/api/webhook/dishdash" value="'+esc(ha.url)+'"></div>';
+h+='<div style="margin-bottom:6px"><div style="'+lb+'">💬 Nachricht</div><input class="in" id="haM" maxlength="200" value="'+esc(ha.msg)+'"></div>';
+h+='<div style="font-size:9px;font-weight:700;color:var(--t3);letter-spacing:1px;text-transform:uppercase;margin:10px 0 6px">Telegram Chat-IDs</div>';
+for(i=0;i<n;i++)h+='<div class="cr" style="padding:3px 0"><span style="font-size:14px">'+S.avatars[i]+'</span><span style="font-size:11px;font-weight:700;color:'+pc(i)+';width:70px">'+S.names[i]+'</span><input class="in" id="haC'+i+'" inputmode="numeric" placeholder="z.B. 123456789" value="'+esc(ha.chat[S.names[i]])+'" style="flex:1"></div>';
+document.getElementById("haL").innerHTML=h;
+document.getElementById("haB").innerHTML='<div style="display:flex;gap:4px"><button class="bt bs Bg" onclick="sHA()">✓</button><button class="bt bs Bm" onclick="rC()">✗</button></div>';}
+function sHA(){ed=false;var ha=haS(),n=NN(),c={},i,v;ha.url=document.getElementById("haU").value.trim();ha.msg=document.getElementById("haM").value;
+if(ha.url&&ha.url.indexOf("http://")!==0){T("URL muss mit http:// beginnen","er");ed=true;return;}
+for(i=0;i<n;i++){v=document.getElementById("haC"+i).value.trim();if(v)c[S.names[i]]=v;}ha.chat=c;
+api("ha","PUT",{url:ha.url,msg:ha.msg,chat:c}).then(function(){T("Telegram-Einstellungen gespeichert!");rC();});}
+function tgHA(){var ha=haS();if(!ha.enabled&&!ha.url){T("Erst Webhook-URL eintragen","er");return;}ha.enabled=!ha.enabled;api("ha","PUT",{enabled:ha.enabled}).then(function(){T(ha.enabled?"Telegram an ✅":"Telegram aus");rC();});}
+function tsHA(){T("Sende...","in");api("ha/test","POST").then(function(d){if(!d){T("ESP nicht erreichbar","er");return;}if(d.ok)T("✅ HA hat geantwortet ("+d.status+")");else T("❌ "+(d.error||("HA Status "+d.status)),"er");});}
 
 function cN(e){
 var nc=S.network||{dhcp:true,ip:"",gateway:"",dns:""};
