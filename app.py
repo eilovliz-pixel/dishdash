@@ -7,7 +7,7 @@ import gc
 import os
 
 # === OTA UPDATE ===
-OTA_VERSION = "4.9.0"
+OTA_VERSION = "4.9.1"
 
 # === PINS ===
 FRONT_BTN = machine.Pin(2, machine.Pin.IN, machine.Pin.PULL_UP)
@@ -597,6 +597,8 @@ wifi_config = None
 network_config = {"dhcp": True, "ip": "", "gateway": "", "dns": ""}
 current_ip = ""
 ap_mode = False
+ap_fallback = False  # AP only because home WiFi was unreachable at boot
+ap_since = 0
 cached_nets = "[]"
 last_connect_attempt = 0
 wifi_failures = 0
@@ -621,7 +623,7 @@ def _update_state_cache():
         _state_dirty = False
     up = time.ticks_diff(now_ms, boot_time) // 1000
     wcon = "true" if (not ap_mode and _wlan_sta and _wlan_sta.isconnected()) else "false"
-    _full_resp_cache = _state_cache[:-1] + ',"ip":"' + current_ip + '","wifi":{"ssid":"' + (wifi_config["ssid"] if wifi_config else "") + '"},"mdns":"' + MDNS_HOST + '.local","network":' + _net_cache + ',"wifi_connected":' + wcon + ',"wifi_failures":' + str(wifi_failures) + ',"boot_count":' + str(boot_count) + ',"uptime":' + str(up) + ',"mem_free":' + str(gc.mem_free()) + ',"last_reboot":"' + last_reboot_reason + '"}'
+    _full_resp_cache = _state_cache[:-1] + ',"ip":"' + current_ip + '","wifi":{"ssid":"' + (wifi_config["ssid"] if wifi_config else "") + '"},"mdns":"' + MDNS_HOST + '.local","network":' + _net_cache + ',"wifi_connected":' + wcon + ',"wifi_failures":' + str(wifi_failures) + ',"boot_count":' + str(boot_count) + ',"uptime":' + str(up) + ',"mem_free":' + str(gc.mem_free()) + ',"last_reboot":"' + last_reboot_reason + '","reboot_log":' + json.dumps(reboot_log) + ',"ap_fallback":' + ("true" if ap_fallback else "false") + '}'
     _full_resp_bytes = _full_resp_cache.encode("utf-8")
     _full_resp_cl = str(len(_full_resp_bytes)).encode()
     _full_resp_time = now_ms
@@ -748,7 +750,7 @@ def save_network():
         json.dump(network_config, f)
 
 def factory_reset():
-    for fn in ["state.json", "state.tmp", "wifi.json", "network.json", "boots.txt", "reboot.txt"]:
+    for fn in ["state.json", "state.tmp", "wifi.json", "network.json", "boots.txt", "reboot.txt", "rlog.json", "lastup.txt"]:
         try:
             os.remove(fn)
             print("Removed: " + fn)
@@ -1222,8 +1224,9 @@ def quick_connect(ssid, pwd):
         return ""
 
 def start_ap():
-    global current_ip, ap_mode
+    global current_ip, ap_mode, ap_since
     ap_mode = True
+    ap_since = time.ticks_ms()
     gc.collect()
     do_scan()
     sta = network.WLAN(network.STA_IF)
@@ -1683,6 +1686,29 @@ def handle_api(method, path, body):
     return '{"error":"not found"}'
 
 # === SERVER ===
+def check_ap_fallback():
+    """Home WiFi was down at boot -> don't stay in setup mode forever.
+    Every 3 min without anyone connected to the setup AP: reboot and try home WiFi again."""
+    if not ap_fallback:
+        return
+    if time.ticks_diff(time.ticks_ms(), ap_since) < 180000:
+        return
+    try:
+        if network.WLAN(network.AP_IF).isconnected():
+            return  # someone is using the setup page
+    except:
+        pass
+    print("AP-Fallback: neuer WLAN-Versuch")
+    reboot("ap_retry")
+
+def save_lastup(up_min):
+    """Remember uptime + memory so the next boot knows how the last run ended"""
+    try:
+        with open("lastup.txt", "w") as f:
+            f.write(str(up_min) + "," + str(_mem_min) + "," + str(wifi_failures))
+    except:
+        pass
+
 def start_server():
     addr = socket.getaddrinfo("0.0.0.0", 80)[0][-1]
     s = socket.socket()
@@ -1710,6 +1736,7 @@ def start_server():
         # === Network ===
         if ap_mode:
             check_dns(current_ip)
+            check_ap_fallback()
         else:
             check_mdns(current_ip)
             check_wifi_reconnect()
@@ -1742,6 +1769,7 @@ def start_server():
                 if len(_mem_log) > 60:
                     _mem_log.pop(0)
                 print("Mem:", free, "min:", _mem_min, "up:", up, "m")
+                save_lastup(up)
                 mem_log_counter = 0
             if free < 15000:
                 print("LOW MEM:", free, "- rebooting!")
@@ -1870,10 +1898,41 @@ try:
     os.remove("reboot.txt")
 except:
     last_reboot_reason = "power_cycle"
+# Hardware reset cause (watchdog / brownout / power) - tells crashes apart from power cuts
+try:
+    _rc = machine.reset_cause()
+    _rcn = {getattr(machine, "PWRON_RESET", -1): "strom", getattr(machine, "HARD_RESET", -2): "hard",
+            getattr(machine, "WDT_RESET", -3): "watchdog", getattr(machine, "DEEPSLEEP_RESET", -4): "deepsleep",
+            getattr(machine, "SOFT_RESET", -5): "soft"}.get(_rc, "rc" + str(_rc))
+except:
+    _rcn = "?"
+if last_reboot_reason == "power_cycle" and _rcn not in ("strom", "?"):
+    last_reboot_reason = _rcn
+_prev = ""
+try:
+    with open("lastup.txt", "r") as f:
+        _prev = f.read().strip()  # "uptime_min,mem_min,wifi_failures" of previous run
+    os.remove("lastup.txt")
+except:
+    pass
+reboot_log = []
+try:
+    with open("rlog.json", "r") as f:
+        reboot_log = json.load(f)
+except:
+    pass
 boot_count += 1
 with open("boots.txt", "w") as f:
     f.write(str(boot_count))
 boot_time = time.ticks_ms()
+reboot_log.append([boot_count, last_reboot_reason, _rcn, _prev])
+reboot_log = reboot_log[-10:]
+try:
+    with open("rlog.json", "w") as f:
+        json.dump(reboot_log, f)
+except:
+    pass
+print("  Vorheriger Lauf (min,memMin,wifiFail): " + _prev + "  reset_cause: " + _rcn)
 print("  Boot #" + str(boot_count) + " reason: " + last_reboot_reason)
 
 load_state()
@@ -1892,7 +1951,7 @@ if load_wifi():
     scroll_start("VERBINDE WIFI...", count=99, speed=12)
     gc.collect()
     wifi_ok = False
-    for _try in range(3):
+    for _try in range(5):
         if connect_wifi():
             wifi_ok = True
             break
@@ -1911,7 +1970,8 @@ if load_wifi():
         gc.collect()
         start_server()
     else:
-        print("-> AP Modus (Fallback)")
+        print("-> AP Modus (Fallback) - neuer Versuch in 3 min")
+        ap_fallback = True
         start_ap()
         scroll_static("SETUP")
         start_server()
