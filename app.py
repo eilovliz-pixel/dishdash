@@ -7,7 +7,7 @@ import gc
 import os
 
 # === OTA UPDATE ===
-OTA_VERSION = "4.9.1"
+OTA_VERSION = "4.9.2"
 
 # === PINS ===
 FRONT_BTN = machine.Pin(2, machine.Pin.IN, machine.Pin.PULL_UP)
@@ -623,7 +623,7 @@ def _update_state_cache():
         _state_dirty = False
     up = time.ticks_diff(now_ms, boot_time) // 1000
     wcon = "true" if (not ap_mode and _wlan_sta and _wlan_sta.isconnected()) else "false"
-    _full_resp_cache = _state_cache[:-1] + ',"ip":"' + current_ip + '","wifi":{"ssid":"' + (wifi_config["ssid"] if wifi_config else "") + '"},"mdns":"' + MDNS_HOST + '.local","network":' + _net_cache + ',"wifi_connected":' + wcon + ',"wifi_failures":' + str(wifi_failures) + ',"boot_count":' + str(boot_count) + ',"uptime":' + str(up) + ',"mem_free":' + str(gc.mem_free()) + ',"last_reboot":"' + last_reboot_reason + '","reboot_log":' + json.dumps(reboot_log) + ',"ap_fallback":' + ("true" if ap_fallback else "false") + '}'
+    _full_resp_cache = _state_cache[:-1] + ',"ip":"' + current_ip + '","wifi":{"ssid":"' + (wifi_config["ssid"] if wifi_config else "") + '"},"mdns":"' + MDNS_HOST + '.local","network":' + _net_cache + ',"wifi_connected":' + wcon + ',"wifi_failures":' + str(wifi_failures) + ',"boot_count":' + str(boot_count) + ',"uptime":' + str(up) + ',"mem_free":' + str(gc.mem_free()) + ',"last_reboot":"' + last_reboot_reason + '","reboot_log":' + json.dumps(reboot_log) + ',"ap_fallback":' + ("true" if ap_fallback else "false") + ',"ha_last":' + json.dumps(ha_last) + '}'
     _full_resp_bytes = _full_resp_cache.encode("utf-8")
     _full_resp_cl = str(len(_full_resp_bytes)).encode()
     _full_resp_time = now_ms
@@ -784,7 +784,7 @@ def ha_post(url, payload):
         wdt_feed()
         addr = socket.getaddrinfo(host, port)[0][-1]
         s = socket.socket()
-        s.settimeout(3)
+        s.settimeout(5)
         s.connect(addr)
         s.send(b"POST " + path.encode() + b" HTTP/1.1\r\nHost: " + hostport.encode() +
                b"\r\nContent-Type: application/json\r\nContent-Length: " + str(len(body)).encode() +
@@ -803,6 +803,8 @@ def ha_post(url, payload):
                 pass
         wdt_feed()
         gc.collect()
+
+ha_last = ""
 
 def ha_notify(event, force=False):
     """Tell Home Assistant who is next. Returns result of ha_post or None if disabled."""
@@ -827,8 +829,21 @@ def ha_notify(event, force=False):
         "message": msg,
         "score": state["scores"][idx]
     }
-    r = ha_post(ha["url"], payload)
-    print("HA notify:", event, name, "->", r)
+    global ha_last, _full_resp_bytes
+    r = None
+    for attempt in range(3):
+        r = ha_post(ha["url"], payload)
+        if isinstance(r, int) and 200 <= r < 300:
+            break
+        print("HA Versuch", attempt + 1, "fehlgeschlagen:", r)
+        for _ in range(10):  # ~0.5 s pause, display keeps scrolling
+            scroll_tick()
+            wdt_feed()
+            time.sleep_ms(50)
+    ok = isinstance(r, int) and 200 <= r < 300
+    ha_last = ("OK" if ok else "FEHLER") + " · " + event + " · " + nice_name(name) + " · " + (str(r) if ok else str(r)[:60]) + ("" if attempt == 0 else " · Versuch " + str(attempt + 1))
+    _full_resp_bytes = None
+    print("HA notify:", ha_last)
     return r
 
 # === GAME LOGIC ===
@@ -1131,6 +1146,10 @@ def connect_wifi():
     wlan.active(True)
     try:
         network.hostname(MDNS_HOST)
+    except:
+        pass
+    try:
+        wlan.config(pm=wlan.PM_NONE)  # no WiFi power save: first connection after idle must not time out
     except:
         pass
     print("Verbinde: " + wifi_config["ssid"])
